@@ -1,4 +1,4 @@
-name: Publish verified BeehiveReply 3.0.17
+name: Publish verified BeehiveReply 3.0.18
 on:
   workflow_dispatch:
   push:
@@ -17,31 +17,30 @@ jobs:
       - uses: actions/checkout@v4
         with:
           repository: iamahmedgamal/support-reply-assistant
-          ref: fa3fc354f2a0851537854908d16ad675ccf1912a
+          ref: 6e7feeef4a7bad24898f4d02079ce1b892d364d9
           persist-credentials: false
       - uses: actions/setup-node@v4
         with:
           node-version: 22
       - run: npm install --no-audit --no-fund
       - run: node --test test/screen.test.cjs
+      - run: node scripts/prepare-ocr.cjs
+      - run: node test/ocr-engine.cjs
       - run: npm run dist
       - name: Verify packaged resources and installer metadata
         run: |
           $version = (Get-Content package.json -Raw | ConvertFrom-Json).version
           $installer = "BeehiveReply-Setup-$version.exe"
-          foreach ($f in @($installer,"latest.yml","win-unpacked/resources/app-update.yml","win-unpacked/resources/ps/ocr.ps1","win-unpacked/resources/ps/list-windows.ps1")) {
+          foreach ($f in @($installer,"latest.yml","win-unpacked/resources/app-update.yml","win-unpacked/resources/tessdata/ara.traineddata.gz","win-unpacked/resources/tessdata/eng.traineddata.gz")) {
             if (!(Test-Path "dist/$f")) { throw "Missing $f" }
           }
           if (!(Select-String -Path dist/latest.yml -SimpleMatch $installer)) { throw 'Incorrect version' }
           $hash = [Convert]::ToBase64String([Convert]::FromHexString((Get-FileHash "dist/$installer" -Algorithm SHA512).Hash))
           if (!(Select-String -Path dist/latest.yml -SimpleMatch $hash)) { throw 'Hash mismatch' }
-          $result = Join-Path $env:RUNNER_TEMP 'windows.json'
-          & powershell.exe -NoProfile -File dist/win-unpacked/resources/ps/list-windows.ps1 -OutFile $result
-          if (!(Get-Content $result -Raw | ConvertFrom-Json).ok) { throw 'Window enumeration failed' }
       - name: Install previous release for upgrade test
         run: |
-          $base = 'https://github.com/iamahmedgamal/support-reply-assistant-releases/releases/download/v3.0.16'
-          Invoke-WebRequest "$base/BeehiveReply-Setup-3.0.16.exe" -OutFile previous.exe
+          $base = 'https://github.com/iamahmedgamal/support-reply-assistant-releases/releases/download/v3.0.17'
+          Invoke-WebRequest "$base/BeehiveReply-Setup-3.0.17.exe" -OutFile previous.exe
           Invoke-WebRequest "$base/latest.yml" -OutFile previous.yml
           $manifest = Get-Content previous.yml -Raw
           $hash = [Convert]::ToBase64String([Convert]::FromHexString((Get-FileHash previous.exe -Algorithm SHA512).Hash))
@@ -49,16 +48,16 @@ jobs:
           $setup = Start-Process -FilePath (Resolve-Path previous.exe).Path -ArgumentList '/S' -Wait -PassThru
           if ($setup.ExitCode -ne 0) { throw 'Previous installation failed' }
           $keys = @(Get-ItemProperty 'HKCU:/Software/Microsoft/Windows/CurrentVersion/Uninstall/*' | Where-Object { $_.DisplayName -like 'BeehiveReply*' })
-          if ($keys.Count -ne 1 -or $keys[0].DisplayVersion -ne '3.0.16') { throw 'Previous installation missing' }
+          if ($keys.Count -ne 1 -or $keys[0].DisplayVersion -ne '3.0.17') { throw 'Previous installation missing' }
       - name: Launch installer twice and check the registered installation
         run: |
-          $installer = (Resolve-Path 'dist/BeehiveReply-Setup-3.0.17.exe').Path
+          $installer = (Resolve-Path 'dist/BeehiveReply-Setup-3.0.18.exe').Path
           $installed = Join-Path $env:LOCALAPPDATA "Programs/BeehiveReply/BeehiveReply.exe"
           foreach ($round in 1,2) {
             $setup = Start-Process -FilePath $installer -ArgumentList '/S' -Wait -PassThru
             if ($setup.ExitCode -ne 0) { throw "Install failed" }
             $keys = @(Get-ItemProperty 'HKCU:/Software/Microsoft/Windows/CurrentVersion/Uninstall/*' | Where-Object { $_.DisplayName -like 'BeehiveReply*' })
-            if ($keys.Count -ne 1 -or $keys[0].DisplayVersion -ne '3.0.17') { throw "Invalid registration" }
+            if ($keys.Count -ne 1 -or $keys[0].DisplayVersion -ne '3.0.18') { throw "Invalid registration" }
             $keys[0] | Select-Object DisplayName,DisplayVersion,DisplayIcon,InstallLocation,UninstallString | Format-List
             $packed = @(Get-ChildItem 'dist/win-unpacked' -File -Filter '*.exe' | Where-Object { $_.Name -notmatch 'elevate|crashpad' })[0]
             $expected = (Get-FileHash $packed.FullName).Hash
@@ -102,5 +101,5 @@ jobs:
         run: |
           set -eu
           test -f files/latest.yml
-          test -f files/BeehiveReply-Setup-3.0.17.exe
-          gh release create v3.0.17 files/* --target "$GITHUB_SHA" --title "BeehiveReply 3.0.17" --notes "Select the source message for multi-stage cases before copying. Western digits for display and copy. Local window OCR and reply matching. No Chrome extension or debugging connection. Choose the customer side once. Install manually over 3.0.14. This installer is unsigned. Use only on approved Windows devices. Source fa3fc354f2a0851537854908d16ad675ccf1912a."
+          test -f files/BeehiveReply-Setup-3.0.18.exe
+          gh release create v3.0.18 files/* --target "$GITHUB_SHA" --title "BeehiveReply 3.0.18" --notes "Offline Arabic and English window-image OCR. No PowerShell, browser debugging or extensions. Includes local language models. Tested upgrade from 3.0.17. Unsigned installer; use only on approved devices. Source 6e7feeef4a7bad24898f4d02079ce1b892d364d9."
