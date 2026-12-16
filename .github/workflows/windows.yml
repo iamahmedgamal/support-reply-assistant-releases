@@ -1,0 +1,87 @@
+name: Publish verified BeehiveReply 3.0.15
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths: ['.github/workflows/windows.yml']
+permissions:
+  contents: read
+jobs:
+  package:
+    runs-on: windows-latest
+    timeout-minutes: 20
+    defaults:
+      run:
+        working-directory: app
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          repository: iamahmedgamal/support-reply-assistant
+          ref: f6e214849059015165de89bb622f7b7df6962cff
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - run: npm install --no-audit --no-fund
+      - run: node --test test/screen.test.cjs
+      - run: npm run dist
+      - name: Verify packaged resources and installer metadata
+        run: |
+          $version = (Get-Content package.json -Raw | ConvertFrom-Json).version
+          $installer = "BeehiveReply-Setup-$version.exe"
+          foreach ($f in @($installer,"latest.yml","win-unpacked/resources/app-update.yml","win-unpacked/resources/ps/ocr.ps1","win-unpacked/resources/ps/list-windows.ps1")) {
+            if (!(Test-Path "dist/$f")) { throw "Missing $f" }
+          }
+          if (!(Select-String -Path dist/latest.yml -SimpleMatch $installer)) { throw 'Incorrect version' }
+          $hash = [Convert]::ToBase64String([Convert]::FromHexString((Get-FileHash "dist/$installer" -Algorithm SHA512).Hash))
+          if (!(Select-String -Path dist/latest.yml -SimpleMatch $hash)) { throw 'Hash mismatch' }
+          $result = Join-Path $env:RUNNER_TEMP 'windows.json'
+          & powershell.exe -NoProfile -File dist/win-unpacked/resources/ps/list-windows.ps1 -OutFile $result
+          if (!(Get-Content $result -Raw | ConvertFrom-Json).ok) { throw 'Window enumeration failed' }
+      - name: Launch installer twice and check the registered installation
+        run: |
+          $installer = (Resolve-Path 'dist/BeehiveReply-Setup-3.0.15.exe').Path
+          $installed = Join-Path $env:LOCALAPPDATA "Programs/BeehiveReply/BeehiveReply.exe"
+          foreach ($round in 1,2) {
+            $setup = Start-Process -FilePath $installer -ArgumentList '/S' -Wait -PassThru
+            if ($setup.ExitCode -ne 0) { throw "Install failed" }
+            $keys = @(Get-ItemProperty 'HKCU:/Software/Microsoft/Windows/CurrentVersion/Uninstall/*' | Where-Object { $_.DisplayName -like 'BeehiveReply*' })
+            if ($keys.Count -ne 1 -or $keys[0].DisplayVersion -ne '3.0.15') { throw "Invalid registration" }
+            $path = Join-Path (Split-Path ($keys[0].UninstallString.Trim('"'))) 'BeehiveReply.exe'
+            if (Test-Path $path) { $installed = $path }
+            if (!(Test-Path $installed)) { throw 'Installed executable missing' }
+            $proc = Start-Process -FilePath $installed -PassThru
+            Start-Sleep -Seconds 7
+            $proc.Refresh()
+            if ($proc.HasExited -or !$proc.MainWindowHandle -or $proc.MainWindowTitle -notmatch 'Beehive|الردود') { throw 'Window did not open' }
+            $null=$proc.CloseMainWindow()
+            if (!$proc.WaitForExit(12000)) { throw 'Window failed to close' }
+          }
+      - uses: actions/upload-artifact@v4
+        with:
+          name: BeehiveReply-Windows
+          if-no-files-found: error
+          path: |
+            app/dist/BeehiveReply-Setup-*.exe
+            app/dist/latest.yml
+            app/dist/*.blockmap
+
+  release:
+    needs: package
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: BeehiveReply-Windows
+          path: files
+      - name: Publish the tested installer with its exact manifest
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          set -eu
+          test -f files/latest.yml
+          test -f files/BeehiveReply-Setup-3.0.15.exe
+          gh release create v3.0.15 files/* --target "$GITHUB_SHA" --title "BeehiveReply 3.0.15" --notes "Local window OCR and reply matching. No Chrome extension or debugging connection. Choose the customer side once. Install manually over 3.0.14. This installer is unsigned. Use only on approved Windows devices. Source f6e214849059015165de89bb622f7b7df6962cff."
