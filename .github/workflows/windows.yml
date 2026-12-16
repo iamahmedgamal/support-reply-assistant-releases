@@ -47,12 +47,19 @@ jobs:
             if ($setup.ExitCode -ne 0) { throw "Install failed" }
             $keys = @(Get-ItemProperty 'HKCU:/Software/Microsoft/Windows/CurrentVersion/Uninstall/*' | Where-Object { $_.DisplayName -like 'BeehiveReply*' })
             if ($keys.Count -ne 1 -or $keys[0].DisplayVersion -ne '3.0.15') { throw "Invalid registration" }
-            $path = Join-Path (Split-Path ($keys[0].UninstallString.Trim('"'))) 'BeehiveReply.exe'
-            if (Test-Path $path) { $installed = $path }
-            if (!(Test-Path $installed)) { throw 'Installed executable missing' }
+            $keys[0] | Select-Object DisplayName,DisplayVersion,DisplayIcon,InstallLocation,UninstallString | Format-List
+            $packed = @(Get-ChildItem 'dist/win-unpacked' -File -Filter '*.exe' | Where-Object { $_.Name -notmatch 'elevate|crashpad' })[0]
+            $expected = (Get-FileHash $packed.FullName).Hash
+            $candidates = @(Get-ChildItem "$env:LOCALAPPDATA/Programs" -File -Recurse -Filter $packed.Name -ErrorAction SilentlyContinue)
+            $icon = ($keys[0].DisplayIcon -replace ',[0-9]+$','').Trim('"')
+            if ($icon -and (Test-Path -LiteralPath $icon)) { $candidates += Get-Item -LiteralPath $icon }
+            $installed = $candidates | Where-Object { (Get-FileHash $_.FullName).Hash -eq $expected } | Select-Object -First 1 -ExpandProperty FullName
+            if (!$installed) { throw 'Installed executable does not match the package' }
+            Write-Host "Opening $installed"
             $proc = Start-Process -FilePath $installed -PassThru
-            Start-Sleep -Seconds 7
+            Start-Sleep -Seconds 10
             $proc.Refresh()
+            Write-Host "Window: $($proc.MainWindowTitle) ($($proc.MainWindowHandle))"
             if ($proc.HasExited -or !$proc.MainWindowHandle -or $proc.MainWindowTitle -notmatch 'Beehive|الردود') { throw 'Window did not open' }
             $null=$proc.CloseMainWindow()
             if (!$proc.WaitForExit(12000)) { throw 'Window failed to close' }
