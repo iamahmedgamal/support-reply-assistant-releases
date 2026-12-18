@@ -1,4 +1,4 @@
-name: Publish verified BeehiveReply 3.0.25
+name: Publish verified BeehiveReply 3.0.26
 on:
   workflow_dispatch:
   push:
@@ -17,7 +17,7 @@ jobs:
       - uses: actions/checkout@v4
         with:
           repository: iamahmedgamal/support-reply-assistant
-          ref: 14cd7b5fe96a5fafd393a457f28284bdb9cbdbec
+          ref: 375c237993f62196ee823947811366eb25da1f9c
           persist-credentials: false
       - uses: actions/setup-node@v4
         with:
@@ -30,7 +30,7 @@ jobs:
       - name: Verify packaged resources and installer metadata
         run: |
           $version = (Get-Content package.json -Raw | ConvertFrom-Json).version
-          if ($version -ne '3.0.25') { throw "Unexpected version $version" }
+          if ($version -ne '3.0.26') { throw "Unexpected version $version" }
           $installer = "BeehiveReply-Setup-$version.exe"
           foreach ($f in @($installer,"latest.yml","win-unpacked/resources/app-update.yml","win-unpacked/resources/tessdata/ara.traineddata.gz","win-unpacked/resources/tessdata/eng.traineddata.gz")) {
             if (!(Test-Path "dist/$f")) { throw "Missing $f" }
@@ -41,10 +41,13 @@ jobs:
           if (!(Select-String -Path dist/latest.yml -SimpleMatch $installer)) { throw 'Incorrect version' }
           $hash = [Convert]::ToBase64String([Convert]::FromHexString((Get-FileHash "dist/$installer" -Algorithm SHA512).Hash))
           if (!(Select-String -Path dist/latest.yml -SimpleMatch $hash)) { throw 'Hash mismatch' }
-      - name: Install previous release for upgrade test
+          "Installer size: {0:N0} bytes" -f (Get-Item "dist/$installer").Length
+          $locales = @(Get-ChildItem 'dist/win-unpacked/locales' -File -ErrorAction SilentlyContinue)
+          "Locales packaged: $($locales.Count) ($([math]::Round(($locales | Measure-Object Length -Sum).Sum/1MB,1)) MB)"
+      - name: Install 3.0.25 for the upgrade test
         run: |
-          $base = 'https://github.com/iamahmedgamal/support-reply-assistant-releases/releases/download/v3.0.23'
-          Invoke-WebRequest "$base/BeehiveReply-Setup-3.0.23.exe" -OutFile previous.exe
+          $base = 'https://github.com/iamahmedgamal/support-reply-assistant-releases/releases/download/v3.0.25'
+          Invoke-WebRequest "$base/BeehiveReply-Setup-3.0.25.exe" -OutFile previous.exe
           Invoke-WebRequest "$base/latest.yml" -OutFile previous.yml
           $manifest = Get-Content previous.yml -Raw
           $hash = [Convert]::ToBase64String([Convert]::FromHexString((Get-FileHash previous.exe -Algorithm SHA512).Hash))
@@ -52,15 +55,15 @@ jobs:
           $setup = Start-Process -FilePath (Resolve-Path previous.exe).Path -ArgumentList '/S' -Wait -PassThru
           if ($setup.ExitCode -ne 0) { throw 'Previous installation failed' }
           $keys = @(Get-ItemProperty 'HKCU:/Software/Microsoft/Windows/CurrentVersion/Uninstall/*' | Where-Object { $_.DisplayName -like 'BeehiveReply*' })
-          if ($keys.Count -ne 1 -or $keys[0].DisplayVersion -ne '3.0.23') { throw 'Previous installation missing' }
+          if ($keys.Count -ne 1 -or $keys[0].DisplayVersion -ne '3.0.25') { throw 'Previous installation missing' }
       - name: Launch installer twice and check the registered installation
         run: |
-          $installer = (Resolve-Path 'dist/BeehiveReply-Setup-3.0.25.exe').Path
+          $installer = (Resolve-Path 'dist/BeehiveReply-Setup-3.0.26.exe').Path
           foreach ($round in 1,2) {
             $setup = Start-Process -FilePath $installer -ArgumentList '/S' -Wait -PassThru
             if ($setup.ExitCode -ne 0) { throw "Install failed" }
             $keys = @(Get-ItemProperty 'HKCU:/Software/Microsoft/Windows/CurrentVersion/Uninstall/*' | Where-Object { $_.DisplayName -like 'BeehiveReply*' })
-            if ($keys.Count -ne 1 -or $keys[0].DisplayVersion -ne '3.0.25') { throw "Invalid registration" }
+            if ($keys.Count -ne 1 -or $keys[0].DisplayVersion -ne '3.0.26') { throw "Invalid registration" }
             $packed = @(Get-ChildItem 'dist/win-unpacked' -File -Filter '*.exe' | Where-Object { $_.Name -notmatch 'elevate|crashpad' })[0]
             $expected = (Get-FileHash $packed.FullName).Hash
             $candidates = @(Get-ChildItem "$env:LOCALAPPDATA/Programs" -File -Recurse -Filter $packed.Name -ErrorAction SilentlyContinue)
@@ -103,22 +106,22 @@ jobs:
         run: |
           set -eu
           test -f files/latest.yml
-          test -f files/BeehiveReply-Setup-3.0.25.exe
+          test -f files/BeehiveReply-Setup-3.0.26.exe
           cat > notes.md <<'NOTES'
-          BeehiveReply 3.0.25.
+          BeehiveReply 3.0.26.
 
-          What changed in this build:
-          - Updates no longer install or restart the app on their own. The app downloads the update, the panel says it is ready, and installing waits for an explicit click on "install now". Nothing closes while a case is open unless the employee chooses it.
-          - Global shortcuts moved off Chrome's own keys: Ctrl+Alt+R reads, Ctrl+Alt+C copies. Ctrl+Shift+R (hard reload) and Ctrl+Shift+C (element inspector) are no longer stolen while working in Beehive.
-          - The panel sits at floating level instead of screen-saver level, so it no longer covers full-screen windows.
-          - Screen reading pauses while the panel is hidden or minimised, and slows from 3s to 12s when the case on screen has not changed.
-          - Removed the unused CDP reader and the cloud suggestion/rephrase path, so no code path can send conversation text off the device.
-          - README now describes the app that actually ships.
+          This build is 3.0.25 plus the last of the dead reading paths and a smaller installer.
 
-          What was verified here, on the Windows runner: source tests, the bundled Arabic/English OCR engine, installer metadata and SHA512 in latest.yml, silent install twice with the registered version and the installed exe matching the package, the window opening and closing, and an upgrade from 3.0.23.
+          What changed since 3.0.25:
+          - The PowerShell/UIA reader is gone from reader.js and the src/ps scripts are deleted. The only reading path left in the app is the local window-image OCR; nothing can shell out to PowerShell.
+          - The installer ships only the Arabic and English Chromium locale files instead of all 56, which is most of what was removable without touching the OCR engine or the GPU libraries. Nothing used by OCR, matching or the panel was removed.
+
+          What 3.0.25 already fixed: updates never install or restart on their own (the panel waits for an explicit click), global shortcuts moved to Ctrl+Alt+R / Ctrl+Alt+C so Chrome keeps Ctrl+Shift+R and Ctrl+Shift+C, the panel sits at floating level instead of screen-saver, screen reading pauses when the panel is hidden and slows to 12s when the case has not changed, the dead CDP reader and the cloud suggestion/rephrase path are removed, and the README matches what ships.
+
+          What was verified here, on the Windows runner: source tests, the bundled Arabic/English OCR engine, installer metadata and SHA512 in latest.yml, silent install twice with the registered version and the installed exe matching the package, the window opening and closing, and an upgrade from 3.0.25.
 
           What was NOT verified: reading a real Beehive case window on a work machine, and reply quality there. The installer is unsigned, so SmartScreen will warn.
 
-          Source: 14cd7b5fe96a5fafd393a457f28284bdb9cbdbec
+          Source: 375c237993f62196ee823947811366eb25da1f9c
           NOTES
-          gh release create v3.0.25 files/* --target "$GITHUB_SHA" --title "BeehiveReply 3.0.25" --notes-file notes.md
+          gh release create v3.0.26 files/* --target "$GITHUB_SHA" --title "BeehiveReply 3.0.26" --notes-file notes.md
