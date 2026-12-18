@@ -1,9 +1,13 @@
-name: Publish verified BeehiveReply 3.0.26
+name: Publish verified BeehiveReply 3.0.27
 on:
   workflow_dispatch:
   push:
     branches: [main]
     paths: ['.github/workflows/windows.yml']
+# إصدار واحد في المرة: أي push جديد يلغي الطابور بدل ما نبني نفس الإصدار مرتين
+concurrency:
+  group: beehivereply-windows-release
+  cancel-in-progress: true
 permissions:
   contents: write
 jobs:
@@ -17,7 +21,7 @@ jobs:
       - uses: actions/checkout@v4
         with:
           repository: iamahmedgamal/support-reply-assistant
-          ref: 375c237993f62196ee823947811366eb25da1f9c
+          ref: 60d8033eeb6c8eef8f8fbc5abfa09de8038c69af
           persist-credentials: false
       - uses: actions/setup-node@v4
         with:
@@ -30,7 +34,7 @@ jobs:
       - name: Verify packaged resources and installer metadata
         run: |
           $version = (Get-Content package.json -Raw | ConvertFrom-Json).version
-          if ($version -ne '3.0.26') { throw "Unexpected version $version" }
+          if ($version -ne '3.0.27') { throw "Unexpected version $version" }
           $installer = "BeehiveReply-Setup-$version.exe"
           foreach ($f in @($installer,"latest.yml","win-unpacked/resources/app-update.yml","win-unpacked/resources/tessdata/ara.traineddata.gz","win-unpacked/resources/tessdata/eng.traineddata.gz")) {
             if (!(Test-Path "dist/$f")) { throw "Missing $f" }
@@ -44,10 +48,10 @@ jobs:
           "Installer size: {0:N0} bytes" -f (Get-Item "dist/$installer").Length
           $locales = @(Get-ChildItem 'dist/win-unpacked/locales' -File -ErrorAction SilentlyContinue)
           "Locales packaged: $($locales.Count) ($([math]::Round(($locales | Measure-Object Length -Sum).Sum/1MB,1)) MB)"
-      - name: Install 3.0.25 for the upgrade test
+      - name: Install 3.0.26 for the upgrade test
         run: |
-          $base = 'https://github.com/iamahmedgamal/support-reply-assistant-releases/releases/download/v3.0.25'
-          Invoke-WebRequest "$base/BeehiveReply-Setup-3.0.25.exe" -OutFile previous.exe
+          $base = 'https://github.com/iamahmedgamal/support-reply-assistant-releases/releases/download/v3.0.26'
+          Invoke-WebRequest "$base/BeehiveReply-Setup-3.0.26.exe" -OutFile previous.exe
           Invoke-WebRequest "$base/latest.yml" -OutFile previous.yml
           $manifest = Get-Content previous.yml -Raw
           $hash = [Convert]::ToBase64String([Convert]::FromHexString((Get-FileHash previous.exe -Algorithm SHA512).Hash))
@@ -55,15 +59,15 @@ jobs:
           $setup = Start-Process -FilePath (Resolve-Path previous.exe).Path -ArgumentList '/S' -Wait -PassThru
           if ($setup.ExitCode -ne 0) { throw 'Previous installation failed' }
           $keys = @(Get-ItemProperty 'HKCU:/Software/Microsoft/Windows/CurrentVersion/Uninstall/*' | Where-Object { $_.DisplayName -like 'BeehiveReply*' })
-          if ($keys.Count -ne 1 -or $keys[0].DisplayVersion -ne '3.0.25') { throw 'Previous installation missing' }
+          if ($keys.Count -ne 1 -or $keys[0].DisplayVersion -ne '3.0.26') { throw 'Previous installation missing' }
       - name: Launch installer twice and check the registered installation
         run: |
-          $installer = (Resolve-Path 'dist/BeehiveReply-Setup-3.0.26.exe').Path
+          $installer = (Resolve-Path 'dist/BeehiveReply-Setup-3.0.27.exe').Path
           foreach ($round in 1,2) {
             $setup = Start-Process -FilePath $installer -ArgumentList '/S' -Wait -PassThru
             if ($setup.ExitCode -ne 0) { throw "Install failed" }
             $keys = @(Get-ItemProperty 'HKCU:/Software/Microsoft/Windows/CurrentVersion/Uninstall/*' | Where-Object { $_.DisplayName -like 'BeehiveReply*' })
-            if ($keys.Count -ne 1 -or $keys[0].DisplayVersion -ne '3.0.26') { throw "Invalid registration" }
+            if ($keys.Count -ne 1 -or $keys[0].DisplayVersion -ne '3.0.27') { throw "Invalid registration" }
             $packed = @(Get-ChildItem 'dist/win-unpacked' -File -Filter '*.exe' | Where-Object { $_.Name -notmatch 'elevate|crashpad' })[0]
             $expected = (Get-FileHash $packed.FullName).Hash
             $candidates = @(Get-ChildItem "$env:LOCALAPPDATA/Programs" -File -Recurse -Filter $packed.Name -ErrorAction SilentlyContinue)
@@ -106,23 +110,25 @@ jobs:
         run: |
           set -eu
           ls -l files
+          if gh release view v3.0.27 >/dev/null 2>&1; then
+            echo "v3.0.27 is already published; nothing to do."
+            exit 0
+          fi
           test -f files/latest.yml
-          test -f files/BeehiveReply-Setup-3.0.26.exe
+          test -f files/BeehiveReply-Setup-3.0.27.exe
           cat > notes.md <<'NOTES'
-          BeehiveReply 3.0.26.
+          BeehiveReply 3.0.27.
 
-          This build is 3.0.25 plus the last of the dead reading paths and a smaller installer.
+          This build is 3.0.26 plus a cleaned-up updater module. Nothing about how the app reads the screen, suggests replies or handles updates changed.
 
-          What changed since 3.0.25:
-          - The PowerShell/UIA reader is gone from reader.js and the src/ps scripts are deleted. The only reading path left in the app is the local window-image OCR; nothing can shell out to PowerShell.
-          - The installer ships only the Arabic and English Chromium locale files instead of all 56, which is most of what was removable without touching the OCR engine or the GPU libraries. Nothing used by OCR, matching or the panel was removed.
+          What changed since 3.0.26:
+          - app/src/updater.js now only checks the latest published version on GitHub and compares version numbers. The stale comment and the leftover download helper that still described the old zip/PowerShell update path are gone, so the module matches what the README says about it. The actual download and install are electron-updater's job through app-update.yml and latest.yml.
+          - A regression test now fails the build if a download or shell path reappears in that module.
 
-          What 3.0.25 already fixed: updates never install or restart on their own (the panel waits for an explicit click), global shortcuts moved to Ctrl+Alt+R / Ctrl+Alt+C so Chrome keeps Ctrl+Shift+R and Ctrl+Shift+C, the panel sits at floating level instead of screen-saver, screen reading pauses when the panel is hidden and slows to 12s when the case has not changed, the dead CDP reader and the cloud suggestion/rephrase path are removed, and the README matches what ships.
-
-          What was verified here, on the Windows runner: source tests, the bundled Arabic/English OCR engine, installer metadata and SHA512 in latest.yml, silent install twice with the registered version and the installed exe matching the package, the window opening and closing, and an upgrade from 3.0.25.
+          What was verified here, on the Windows runner: source tests, the bundled Arabic/English OCR engine, installer metadata and SHA512 in latest.yml, silent install twice with the registered version and the installed exe matching the package, the window opening and closing, and an upgrade from 3.0.26.
 
           What was NOT verified: reading a real Beehive case window on a work machine, and reply quality there. The installer is unsigned, so SmartScreen will warn.
 
-          Source: 375c237993f62196ee823947811366eb25da1f9c
+          Source: 60d8033eeb6c8eef8f8fbc5abfa09de8038c69af
           NOTES
-          gh release create v3.0.26 files/* --target "$GITHUB_SHA" --title "BeehiveReply 3.0.26" --notes-file notes.md
+          gh release create v3.0.27 files/* --target "$GITHUB_SHA" --title "BeehiveReply 3.0.27" --notes-file notes.md
