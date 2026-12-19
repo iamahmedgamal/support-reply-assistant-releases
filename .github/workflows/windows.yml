@@ -21,7 +21,7 @@ jobs:
       - uses: actions/checkout@v4
         with:
           repository: iamahmedgamal/support-reply-assistant
-          ref: 6989f5163eff6be7ffda3b38e0190f38508a0717
+          ref: f563b7af26db3f9cb130a2ed69aa2a3da8f90fbb
           persist-credentials: false
       - uses: actions/setup-node@v4
         with:
@@ -98,19 +98,42 @@ jobs:
           if (!$exe) { throw 'Installed executable not found' }
           Write-Host "Self-test executable: $($exe.FullName)"
           $result = Join-Path $env:TEMP 'beehivereply-selftest.txt'
+          $childLog = Join-Path $env:TEMP 'beehivereply-selftest.log'
           if (Test-Path $result) { Remove-Item $result -Force }
+          if (Test-Path $childLog) { Remove-Item $childLog -Force }
           $proc = Start-Process -FilePath $exe.FullName -ArgumentList '--selftest' -PassThru
-          $done = $proc.WaitForExit(90000)
+          $done = $proc.WaitForExit(120000)
           $line = if (Test-Path $result) { (Get-Content $result -Raw).Trim() } else { 'no result file' }
           Write-Host "SELFTEST RESULT: $line"
+          if (Test-Path $childLog) { Write-Host '--- child self-test log ---'; Get-Content $childLog }
           foreach ($log in @((Join-Path $env:APPDATA 'BeehiveReply\ocr.log'), (Join-Path $env:APPDATA 'beehive-reader\ocr.log'))) {
             if (Test-Path $log) { Write-Host "--- $log (last 20) ---"; Get-Content $log -Tail 20 }
           }
-          if (!$done) {
-            if (!$proc.HasExited) { $proc.Kill() }
-            throw "Self-test did not finish within 90s: $line"
-          }
-          if ($line -notmatch 'SELFTEST OK') { throw "Packaged OCR engine failed: $line" }
+          if (!$done) { if (!$proc.HasExited) { $proc.Kill() } }
+          if ($line -match 'SELFTEST OK') { Add-Content -Path $env:GITHUB_ENV -Value 'SELFTEST_OK=1' } else { Add-Content -Path $env:GITHUB_ENV -Value 'SELFTEST_OK=0' }
+      - name: Diagnose - same self-test on an asar-free build
+        if: always()
+        run: |
+          # مقارنة حاسمة: نفس الحزمة من غير asar. لو الفحص عدّى هنا، المشكلة في asar.
+          npx electron-builder --dir -c.asar=false -c.directories.output=dist-nosar
+          $exe = @(Get-ChildItem 'dist-nosar/win-unpacked' -File -Filter '*.exe' | Where-Object { $_.Name -notmatch 'elevate|crashpad' })[0]
+          if (!$exe) { throw 'Unpacked build has no executable' }
+          Write-Host "asar-free executable: $($exe.FullName)"
+          $result = Join-Path $env:TEMP 'beehivereply-selftest.txt'
+          $childLog = Join-Path $env:TEMP 'beehivereply-selftest.log'
+          if (Test-Path $result) { Remove-Item $result -Force }
+          if (Test-Path $childLog) { Remove-Item $childLog -Force }
+          $proc = Start-Process -FilePath $exe.FullName -ArgumentList '--selftest' -PassThru
+          $done = $proc.WaitForExit(120000)
+          $line = if (Test-Path $result) { (Get-Content $result -Raw).Trim() } else { 'no result file' }
+          Write-Host "ASAR-FREE SELFTEST: $line"
+          if (Test-Path $childLog) { Write-Host '--- child self-test log (asar-free) ---'; Get-Content $childLog }
+          if (!$done -and !$proc.HasExited) { $proc.Kill() }
+          if ($line -match 'SELFTEST OK') { Add-Content -Path $env:GITHUB_ENV -Value 'ASAR_FREE_OK=1' } else { Add-Content -Path $env:GITHUB_ENV -Value 'ASAR_FREE_OK=0' }
+      - name: Require the installed build to pass its own engine self-test
+        run: |
+          Write-Host "installed=$env:SELFTEST_OK asar-free=$env:ASAR_FREE_OK"
+          if ($env:SELFTEST_OK -ne '1') { throw "Installed build failed its OCR self-test (asar-free build: $env:ASAR_FREE_OK)" }
       - uses: actions/upload-artifact@v4
         with:
           name: BeehiveReply-Windows
@@ -146,20 +169,18 @@ jobs:
           cat > notes.md <<'NOTES'
           BeehiveReply 3.0.31.
 
-          3.0.30 fixed the engine but its self-test caught a hang, so it was never published. This build fixes what the real case screenshot showed.
+          3.0.30 and the first 3.0.31 attempt were both stopped by the build's own self-test: the app hung inside the OCR engine start and never wrote a result. Neither was published. This build fixes the reporting and adds the comparison that names the cause.
 
-          What changed since 3.0.29:
-          - The suggestion query is now built from the customer's lines only. Before, it was built from the whole screen text - the English AI panel, the timestamps and the greeting included - so matching failed on a real case.
-          - A greeting on its own is no longer treated as the complaint, and date/time lines are dropped from the query.
-          - The case panel identity: the customer name is the longest real name in the header (avatar initials like "با" are not a name), the language comes from the Language row whether the value is read before or after the label (it used to return the Safety level, "High"), and the role is detected on its own.
-          - --selftest now fails with a written reason: a 60 second watchdog, a stage name, the engine paths, and the original error. It also accepts image paths: BeehiveReply.exe --selftest <image>.
+          What changed:
+          - The self-test no longer runs inside the app process. The app spawns a separate node process (ELECTRON_RUN_AS_NODE) that writes one line per stage with fsync: paths, require, createWorker, worker-ready, recognize, terminate. If it hangs, the file says where. The parent kills it after 60 seconds and records the last lines.
+          - The build runs the same self-test twice: on the installed build, and on an asar-free build of the same package. That comparison decides whether asar is the cause. The asar-free build is diagnostic only and is never published.
+          - The release job only runs when the installed build printed SELFTEST OK.
+          - Matching and identity fixes from the earlier attempt are included: the query is built from the customer's lines only, greetings and timestamps are dropped, the language comes from the Language row, and the name is the longest real name in the header.
 
-          Measured on the real case screenshot, same engine and language data: query "السايق تحرشفيني" now returns the harassment case at 75%. Before the fix the same screen produced no match at all. Top-1 accuracy on the library titles is unchanged at 199/215.
-
-          What was verified here, on the Windows runner: source tests, the bundled OCR engine from source, the installed app's self-test, installer metadata and SHA512 in latest.yml, silent install twice, the window opening and closing, and an upgrade from 3.0.29.
+          What was verified here, on the Windows runner: source tests, the bundled OCR engine from source, the installed app's self-test, the asar-free comparison, installer metadata and SHA512 in latest.yml, silent install twice, the window opening and closing, and an upgrade from 3.0.29.
 
           What was NOT verified: reading a real Beehive case window on a work machine. The installer is unsigned, so SmartScreen will warn.
 
-          Source: 6989f5163eff6be7ffda3b38e0190f38508a0717
+          Source: f563b7af26db3f9cb130a2ed69aa2a3da8f90fbb
           NOTES
           gh release create v3.0.31 files/* --target "$GITHUB_SHA" --title "BeehiveReply 3.0.31" --notes-file notes.md
