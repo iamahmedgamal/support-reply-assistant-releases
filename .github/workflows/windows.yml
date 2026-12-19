@@ -1,4 +1,4 @@
-name: Publish verified BeehiveReply 3.0.30
+name: Publish verified BeehiveReply 3.0.31
 on:
   workflow_dispatch:
   push:
@@ -21,7 +21,7 @@ jobs:
       - uses: actions/checkout@v4
         with:
           repository: iamahmedgamal/support-reply-assistant
-          ref: 304c3a67d80099e590245ad6ba6a99bce7eb0360
+          ref: 6989f5163eff6be7ffda3b38e0190f38508a0717
           persist-credentials: false
       - uses: actions/setup-node@v4
         with:
@@ -34,7 +34,7 @@ jobs:
       - name: Verify packaged resources and installer metadata
         run: |
           $version = (Get-Content package.json -Raw | ConvertFrom-Json).version
-          if ($version -ne '3.0.30') { throw "Unexpected version $version" }
+          if ($version -ne '3.0.31') { throw "Unexpected version $version" }
           $installer = "BeehiveReply-Setup-$version.exe"
           foreach ($f in @($installer,"latest.yml","win-unpacked/resources/app-update.yml","win-unpacked/resources/tessdata/ara.traineddata.gz","win-unpacked/resources/tessdata/eng.traineddata.gz")) {
             if (!(Test-Path "dist/$f")) { throw "Missing $f" }
@@ -62,12 +62,12 @@ jobs:
           if ($keys.Count -ne 1 -or $keys[0].DisplayVersion -ne '3.0.29') { throw 'Previous installation missing' }
       - name: Launch installer twice and check the registered installation
         run: |
-          $installer = (Resolve-Path 'dist/BeehiveReply-Setup-3.0.30.exe').Path
+          $installer = (Resolve-Path 'dist/BeehiveReply-Setup-3.0.31.exe').Path
           foreach ($round in 1,2) {
             $setup = Start-Process -FilePath $installer -ArgumentList '/S' -Wait -PassThru
             if ($setup.ExitCode -ne 0) { throw "Install failed" }
             $keys = @(Get-ItemProperty 'HKCU:/Software/Microsoft/Windows/CurrentVersion/Uninstall/*' | Where-Object { $_.DisplayName -like 'BeehiveReply*' })
-            if ($keys.Count -ne 1 -or $keys[0].DisplayVersion -ne '3.0.30') { throw "Invalid registration" }
+            if ($keys.Count -ne 1 -or $keys[0].DisplayVersion -ne '3.0.31') { throw "Invalid registration" }
             $packed = @(Get-ChildItem 'dist/win-unpacked' -File -Filter '*.exe' | Where-Object { $_.Name -notmatch 'elevate|crashpad' })[0]
             $expected = (Get-FileHash $packed.FullName).Hash
             $candidates = @(Get-ChildItem "$env:LOCALAPPDATA/Programs" -File -Recurse -Filter $packed.Name -ErrorAction SilentlyContinue)
@@ -86,15 +86,30 @@ jobs:
           }
       - name: Run the installed app's OCR self-test on a real image
         run: |
-          $exe = @(Get-ChildItem "$env:LOCALAPPDATA/Programs" -File -Recurse -Filter 'BeehiveReply.exe' -ErrorAction SilentlyContinue | Select-Object -First 1)
+          $keys = @(Get-ItemProperty 'HKCU:/Software/Microsoft/Windows/CurrentVersion/Uninstall/*' | Where-Object { $_.DisplayName -like 'BeehiveReply*' })
+          $exe = $null
+          $icon = ($keys[0].DisplayIcon -replace ',[0-9]+$','').Trim('"')
+          if ($icon -and (Test-Path -LiteralPath $icon)) { $exe = Get-Item -LiteralPath $icon }
+          if (!$exe) {
+            $packed = @(Get-ChildItem 'dist/win-unpacked' -File -Filter '*.exe' | Where-Object { $_.Name -notmatch 'elevate|crashpad' })[0]
+            $found = @(Get-ChildItem "$env:LOCALAPPDATA/Programs" -File -Recurse -Filter $packed.Name -ErrorAction SilentlyContinue | Select-Object -First 1)
+            if ($found) { $exe = Get-Item $found[0].FullName }
+          }
           if (!$exe) { throw 'Installed executable not found' }
+          Write-Host "Self-test executable: $($exe.FullName)"
           $result = Join-Path $env:TEMP 'beehivereply-selftest.txt'
           if (Test-Path $result) { Remove-Item $result -Force }
-          $proc = Start-Process -FilePath $exe[0].FullName -ArgumentList '--selftest' -PassThru
-          if (!$proc.WaitForExit(180000)) { throw 'Self-test did not finish' }
-          if (!(Test-Path $result)) { throw 'Self-test wrote no result' }
-          $line = (Get-Content $result -Raw).Trim()
-          Write-Host $line
+          $proc = Start-Process -FilePath $exe.FullName -ArgumentList '--selftest' -PassThru
+          $done = $proc.WaitForExit(90000)
+          $line = if (Test-Path $result) { (Get-Content $result -Raw).Trim() } else { 'no result file' }
+          Write-Host "SELFTEST RESULT: $line"
+          foreach ($log in @((Join-Path $env:APPDATA 'BeehiveReply\ocr.log'), (Join-Path $env:APPDATA 'beehive-reader\ocr.log'))) {
+            if (Test-Path $log) { Write-Host "--- $log (last 20) ---"; Get-Content $log -Tail 20 }
+          }
+          if (!$done) {
+            if (!$proc.HasExited) { $proc.Kill() }
+            throw "Self-test did not finish within 90s: $line"
+          }
           if ($line -notmatch 'SELFTEST OK') { throw "Packaged OCR engine failed: $line" }
       - uses: actions/upload-artifact@v4
         with:
@@ -122,27 +137,29 @@ jobs:
         run: |
           set -eu
           ls -l files
-          if gh release view v3.0.30 >/dev/null 2>&1; then
-            echo "v3.0.30 is already published; nothing to do."
+          if gh release view v3.0.31 >/dev/null 2>&1; then
+            echo "v3.0.31 is already published; nothing to do."
             exit 0
           fi
           test -f files/latest.yml
-          test -f files/BeehiveReply-Setup-3.0.30.exe
+          test -f files/BeehiveReply-Setup-3.0.31.exe
           cat > notes.md <<'NOTES'
-          BeehiveReply 3.0.30.
+          BeehiveReply 3.0.31.
 
-          The OCR engine did not start on Ahmed's work machine in 3.0.29. This build fixes the cause and adds the test that should have caught it.
+          3.0.30 fixed the engine but its self-test caught a hang, so it was never published. This build fixes what the real case screenshot showed.
 
           What changed since 3.0.29:
-          - The engine is started with explicit workerPath and corePath inside app.asar.unpacked. tesseract.js was resolving its worker script inside app.asar, and Electron's worker_threads cannot load from there, so the engine threw and the panel showed a generic message. There is no source-tree fallback in an installed build any more.
-          - Failures now say what broke: the missing path, the original error and the log file location. Every read writes a start line, its result and its duration to ocr.log in the app's user data folder, and the path is shown in the panel and in Diagnose.
-          - The panel shows the reading state as soon as a read starts, with a counter, instead of sitting on "waiting for a message".
-          - New --selftest entry: it starts the real engine on a bundled Arabic+English image and writes the result. The build now runs it from the installed application and fails if the engine does not come up.
+          - The suggestion query is now built from the customer's lines only. Before, it was built from the whole screen text - the English AI panel, the timestamps and the greeting included - so matching failed on a real case.
+          - A greeting on its own is no longer treated as the complaint, and date/time lines are dropped from the query.
+          - The case panel identity: the customer name is the longest real name in the header (avatar initials like "با" are not a name), the language comes from the Language row whether the value is read before or after the label (it used to return the Safety level, "High"), and the role is detected on its own.
+          - --selftest now fails with a written reason: a 60 second watchdog, a stage name, the engine paths, and the original error. It also accepts image paths: BeehiveReply.exe --selftest <image>.
 
-          What was verified here, on the Windows runner: source tests, the bundled OCR engine from source, the installed app's self-test on a real image, installer metadata and SHA512 in latest.yml, silent install twice, the window opening and closing, and an upgrade from 3.0.29.
+          Measured on the real case screenshot, same engine and language data: query "السايق تحرشفيني" now returns the harassment case at 75%. Before the fix the same screen produced no match at all. Top-1 accuracy on the library titles is unchanged at 199/215.
 
-          What was NOT verified: reading a real Beehive case window on a work machine, and the window capture path on his screen. The installer is unsigned, so SmartScreen will warn.
+          What was verified here, on the Windows runner: source tests, the bundled OCR engine from source, the installed app's self-test, installer metadata and SHA512 in latest.yml, silent install twice, the window opening and closing, and an upgrade from 3.0.29.
 
-          Source: 304c3a67d80099e590245ad6ba6a99bce7eb0360
+          What was NOT verified: reading a real Beehive case window on a work machine. The installer is unsigned, so SmartScreen will warn.
+
+          Source: 6989f5163eff6be7ffda3b38e0190f38508a0717
           NOTES
-          gh release create v3.0.30 files/* --target "$GITHUB_SHA" --title "BeehiveReply 3.0.30" --notes-file notes.md
+          gh release create v3.0.31 files/* --target "$GITHUB_SHA" --title "BeehiveReply 3.0.31" --notes-file notes.md
