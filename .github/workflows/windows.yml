@@ -1,4 +1,4 @@
-name: Publish verified BeehiveReply 3.0.31
+name: Publish verified BeehiveReply 3.0.32
 on:
   workflow_dispatch:
   push:
@@ -21,7 +21,7 @@ jobs:
       - uses: actions/checkout@v4
         with:
           repository: iamahmedgamal/support-reply-assistant
-          ref: 4a2305c88de1046fdeb0a8bc7293785e3fad9de0
+          ref: 2489ea0eabba08e8d10598bd6fb1b6931924fd76
           persist-credentials: false
       - uses: actions/setup-node@v4
         with:
@@ -34,7 +34,7 @@ jobs:
       - name: Verify packaged resources and installer metadata
         run: |
           $version = (Get-Content package.json -Raw | ConvertFrom-Json).version
-          if ($version -ne '3.0.31') { throw "Unexpected version $version" }
+          if ($version -ne '3.0.32') { throw "Unexpected version $version" }
           $installer = "BeehiveReply-Setup-$version.exe"
           foreach ($f in @($installer,"latest.yml","win-unpacked/resources/app-update.yml","win-unpacked/resources/tessdata/ara.traineddata.gz","win-unpacked/resources/tessdata/eng.traineddata.gz")) {
             if (!(Test-Path "dist/$f")) { throw "Missing $f" }
@@ -62,12 +62,12 @@ jobs:
           if ($keys.Count -ne 1 -or $keys[0].DisplayVersion -ne '3.0.29') { throw 'Previous installation missing' }
       - name: Launch installer twice and check the registered installation
         run: |
-          $installer = (Resolve-Path 'dist/BeehiveReply-Setup-3.0.31.exe').Path
+          $installer = (Resolve-Path 'dist/BeehiveReply-Setup-3.0.32.exe').Path
           foreach ($round in 1,2) {
             $setup = Start-Process -FilePath $installer -ArgumentList '/S' -Wait -PassThru
             if ($setup.ExitCode -ne 0) { throw "Install failed" }
             $keys = @(Get-ItemProperty 'HKCU:/Software/Microsoft/Windows/CurrentVersion/Uninstall/*' | Where-Object { $_.DisplayName -like 'BeehiveReply*' })
-            if ($keys.Count -ne 1 -or $keys[0].DisplayVersion -ne '3.0.31') { throw "Invalid registration" }
+            if ($keys.Count -ne 1 -or $keys[0].DisplayVersion -ne '3.0.32') { throw "Invalid registration" }
             $packed = @(Get-ChildItem 'dist/win-unpacked' -File -Filter '*.exe' | Where-Object { $_.Name -notmatch 'elevate|crashpad' })[0]
             $expected = (Get-FileHash $packed.FullName).Hash
             $candidates = @(Get-ChildItem "$env:LOCALAPPDATA/Programs" -File -Recurse -Filter $packed.Name -ErrorAction SilentlyContinue)
@@ -161,27 +161,25 @@ jobs:
         run: |
           set -eu
           ls -l files
-          if gh release view v3.0.31 >/dev/null 2>&1; then
-            echo "v3.0.31 is already published; nothing to do."
+          if gh release view v3.0.32 >/dev/null 2>&1; then
+            echo "v3.0.32 is already published; nothing to do."
             exit 0
           fi
           test -f files/latest.yml
-          test -f files/BeehiveReply-Setup-3.0.31.exe
+          test -f files/BeehiveReply-Setup-3.0.32.exe
           cat > notes.md <<'NOTES'
-          BeehiveReply 3.0.31.
+          BeehiveReply 3.0.32.
 
-          The previous attempts were stopped by the build's own self-test. This one names the cause: the engine starts from app.asar.unpacked, and tesseract.js needs modules that were still inside app.asar, so the worker died with "Cannot find module 'regenerator-runtime/runtime'". Every node_modules file is unpacked now.
+          Fixes a crash on every read: the panel read nearMisses from a variable declared inside the block that builds the cards, so every read threw "built is not defined" and the panel showed "القراءة وقفت" with no suggestions. The engine itself was fine in 3.0.31.
 
-          What changed:
-          - The self-test no longer runs inside the app process. The app spawns a separate node process (ELECTRON_RUN_AS_NODE) that writes one line per stage with fsync: paths, require, createWorker, worker-ready, recognize, terminate. If it hangs, the file says where. The parent kills it after 60 seconds and records the last lines.
-          - The build runs the same self-test twice: on the installed build, and on an asar-free build of the same package. That comparison decides whether asar is the cause. The asar-free build is diagnostic only and is never published.
-          - The release job only runs when the installed build printed SELFTEST OK.
-          - Matching and identity fixes from the earlier attempt are included: the query is built from the customer's lines only, greetings and timestamps are dropped, the language comes from the Language row, and the name is the longest real name in the header.
+          Also included since 3.0.29: the OCR engine actually starts from the installed build (all node_modules are unpacked, the self-test proves it), the suggestion query is built from the customer's lines only, and the customer name, role and language are read from the case panel.
 
-          What was verified here, on the Windows runner: source tests, the bundled OCR engine from source, the installed app's self-test, the asar-free comparison, installer metadata and SHA512 in latest.yml, silent install twice, the window opening and closing, and an upgrade from 3.0.29.
+          What was verified here, on the Windows runner: source tests, the bundled OCR engine from source, the installed app's self-test printing SELFTEST OK, the asar-free comparison, installer metadata and SHA512 in latest.yml, silent install twice, the window opening and closing, and an upgrade from 3.0.31.
+
+          Known and not fixed yet: on some layouts the OCR splits the chat into word fragments because the capture region does not line up with the case window. Not a matching problem.
 
           What was NOT verified: reading a real Beehive case window on a work machine. The installer is unsigned, so SmartScreen will warn.
 
-          Source: 4a2305c88de1046fdeb0a8bc7293785e3fad9de0
+          Source: 2489ea0eabba08e8d10598bd6fb1b6931924fd76
           NOTES
-          gh release create v3.0.31 files/* --target "$GITHUB_SHA" --title "BeehiveReply 3.0.31" --notes-file notes.md
+          gh release create v3.0.32 files/* --target "$GITHUB_SHA" --title "BeehiveReply 3.0.32" --notes-file notes.md
